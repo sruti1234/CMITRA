@@ -1,7 +1,29 @@
-const BOT_HOST = window.location.hostname || "localhost";
-const BOT_BASE_URL = `http://${BOT_HOST}:5005`;
-const API_URL = `${BOT_BASE_URL}/webhooks/rest/webhook`;
-const DOCUMENT_GATEWAY_BASE = `http://${BOT_HOST}:5056`;
+const resolveServiceBases = () => {
+  const cfg = window.__CMITRA_CONFIG__ || {};
+  const host = window.location.hostname || "localhost";
+  const isLocal = host === "localhost" || host === "127.0.0.1";
+  const trimSlash = (value) => String(value || "").trim().replace(/\/+$/, "");
+  const bot = trimSlash(cfg.botBaseUrl);
+  const docs = trimSlash(cfg.documentGatewayBase);
+
+  if (bot && docs) {
+    return { botBaseUrl: bot, documentGatewayBase: docs, mode: "configured" };
+  }
+  if (isLocal) {
+    return {
+      botBaseUrl: `http://${host}:5005`,
+      documentGatewayBase: `http://${host}:5056`,
+      mode: "local",
+    };
+  }
+  // Deployed frontend without an authorized backend URL — do not guess hosts/ports.
+  return { botBaseUrl: "", documentGatewayBase: "", mode: "unconfigured" };
+};
+
+const SERVICE_BASES = resolveServiceBases();
+const BOT_BASE_URL = SERVICE_BASES.botBaseUrl;
+const DOCUMENT_GATEWAY_BASE = SERVICE_BASES.documentGatewayBase;
+const API_URL = BOT_BASE_URL ? `${BOT_BASE_URL}/webhooks/rest/webhook` : "";
 let senderId = `mock-ui-user-${Date.now()}`;
 
 const messagesEl = document.getElementById("messages");
@@ -209,7 +231,7 @@ const addMessage = (text, role) => {
 
 const resolveSecureDocumentUrl = (ref) => {
   const token = String(ref || "").replace(/^secure_document\//, "").trim();
-  if (!token || token.includes("/") || token.includes("..")) return null;
+  if (!DOCUMENT_GATEWAY_BASE || !token || token.includes("/") || token.includes("..")) return null;
   const sid = encodeURIComponent(senderId || "");
   return `${DOCUMENT_GATEWAY_BASE}/documents/${encodeURIComponent(token)}?sid=${sid}`;
 };
@@ -440,6 +462,9 @@ const syncComposerWithBotResponse = (items) => {
   setComposerEnabled(true);
 };
 
+const backendUnconfiguredMessage = () =>
+  "The C-Mitra self-service portal UI is loaded, but the authorized backend API address has not been configured for this deployment. Please contact the C-Mitra Helpdesk.";
+
 const startFreshChatSession = () => {
   senderId = `mock-ui-user-${Date.now()}`;
   flowStarted = true;
@@ -448,11 +473,21 @@ const startFreshChatSession = () => {
   setTyping(false);
   setComposerEnabled(false);
   addMessage(INITIAL_BOT_MESSAGE, "bot");
+  if (SERVICE_BASES.mode === "unconfigured" || !API_URL) {
+    setStatus(false);
+    addMessage(backendUnconfiguredMessage(), "bot");
+    setComposerEnabled(false);
+    return;
+  }
   // Automatic greeting — citizen must not type Hello manually.
   sendMessage("/greet");
 };
 
 const checkServer = async () => {
+  if (!BOT_BASE_URL) {
+    setStatus(false);
+    return;
+  }
   try {
     const response = await fetch(`${BOT_BASE_URL}/`, {
       method: "GET",
@@ -466,6 +501,12 @@ const checkServer = async () => {
 
 const sendMessage = async (message) => {
   if (!isSessionInteractive()) return;
+  if (!API_URL) {
+    setStatus(false);
+    addMessage(backendUnconfiguredMessage(), "bot");
+    setComposerEnabled(false);
+    return;
+  }
   setTyping(true);
   try {
     const response = await fetch(API_URL, {

@@ -34,6 +34,32 @@ DEFAULT_HOST = "127.0.0.1"
 DEFAULT_PORT = 5056
 
 
+def _cors_allowed_origins() -> list[str]:
+    """Comma-separated DOCUMENT_GATEWAY_CORS_ORIGINS; default * for local/dev."""
+    raw = (os.getenv("DOCUMENT_GATEWAY_CORS_ORIGINS") or "*").strip()
+    if not raw:
+        return ["*"]
+    return [part.strip() for part in raw.split(",") if part.strip()]
+
+
+def _cors_origin_for_request(handler: BaseHTTPRequestHandler) -> str:
+    allowed = _cors_allowed_origins()
+    if "*" in allowed:
+        return "*"
+    request_origin = (handler.headers.get("Origin") or "").strip()
+    if request_origin and request_origin in allowed:
+        return request_origin
+    # Non-browser or disallowed origin: omit wildcard; echo first configured origin only when matched.
+    return ""
+
+
+def _apply_cors_headers(handler: BaseHTTPRequestHandler) -> None:
+    origin = _cors_origin_for_request(handler)
+    if origin:
+        handler.send_header("Access-Control-Allow-Origin", origin)
+        handler.send_header("Vary", "Origin")
+
+
 class DocumentGatewayHandler(BaseHTTPRequestHandler):
     server_version = "CMitraDocumentGateway/1.0"
 
@@ -47,13 +73,13 @@ class DocumentGatewayHandler(BaseHTTPRequestHandler):
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
         self.send_header("Cache-Control", "no-store")
-        self.send_header("Access-Control-Allow-Origin", "*")
+        _apply_cors_headers(self)
         self.end_headers()
         self.wfile.write(body)
 
     def do_OPTIONS(self) -> None:  # noqa: N802
         self.send_response(204)
-        self.send_header("Access-Control-Allow-Origin", "*")
+        _apply_cors_headers(self)
         self.send_header("Access-Control-Allow-Methods", "GET, POST, OPTIONS")
         self.send_header("Access-Control-Allow-Headers", "Content-Type")
         self.end_headers()
@@ -117,7 +143,7 @@ class DocumentGatewayHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            _apply_cors_headers(self)
             self.send_header("X-CMitra-Access", "drive-authorized-download")
             self.end_headers()
             self.wfile.write(data)
@@ -132,7 +158,7 @@ class DocumentGatewayHandler(BaseHTTPRequestHandler):
             self.send_response(302)
             self.send_header("Location", drive_url)
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            _apply_cors_headers(self)
             self.send_header("X-CMitra-Access", "drive-redirect")
             self.end_headers()
             return
@@ -161,7 +187,7 @@ class DocumentGatewayHandler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", str(len(data)))
             self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
             self.send_header("Cache-Control", "no-store")
-            self.send_header("Access-Control-Allow-Origin", "*")
+            _apply_cors_headers(self)
             self.send_header("X-CMitra-Access", "local-download")
             self.end_headers()
             self.wfile.write(data)

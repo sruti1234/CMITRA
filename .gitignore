@@ -1,5 +1,6 @@
 # Local secrets and runtime artifacts — never commit credentials
 .env
+.env.local
 config/google_service_account.json
 *.pyc
 __pycache__/
@@ -18,6 +19,12 @@ logs/
 excel_sample/
 models/backup/
 models/_broken/
+.vercel/
+
+# Local evidence / temporary validation artifacts (may contain tokens or documents)
+_evidence_*
+_tmp_*
+_browser_test_draft.pdf
 
 # Local validation screenshots (large binaries; keep reports in repo)
 docs/**/*.png
