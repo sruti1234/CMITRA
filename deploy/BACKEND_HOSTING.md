@@ -1,7 +1,9 @@
 # C-Mitra backend hosting (not Vercel)
 
 Vercel hosts only the static `frontend/` UI. The Rasa stack is long-running and must
-run on an authorized departmental server, VM, or container host.
+run on an authorized departmental server, VM, container host, or **Render Web Service**.
+
+For Render Docker packaging, see `deploy/render/` and `RENDER_BACKEND_DEPLOYMENT_REPORT.md`.
 
 ## Services
 

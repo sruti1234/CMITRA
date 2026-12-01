@@ -1,0 +1,117 @@
+worker_processes auto;
+error_log /var/log/cmitra/nginx_error.log warn;
+pid /tmp/nginx.pid;
+
+events {
+    worker_connections 1024;
+}
+
+http {
+    include       /etc/nginx/mime.types;
+    default_type  application/octet-stream;
+    access_log    /var/log/cmitra/nginx_access.log;
+    sendfile      on;
+    server_tokens off;
+    client_max_body_size 20m;
+
+    upstream rasa_rest {
+        server 127.0.0.1:5005;
+    }
+
+    upstream document_gateway {
+        server 127.0.0.1:5056;
+    }
+
+    upstream health_aggregator {
+        server 127.0.0.1:5099;
+    }
+
+    # Public entrypoint only — binds Render $PORT on all interfaces.
+    server {
+        listen ${PORT} default_server;
+        listen [::]:${PORT} default_server;
+        server_name _;
+
+        # Deny admin / model / conversation control surfaces by default.
+        location / {
+            return 404 '{"ok":false,"error":"not_found"}';
+            default_type application/json;
+        }
+
+        # Render + ops health (aggregates Rasa + gateway; does not expose action server).
+        location = /health {
+            proxy_pass http://health_aggregator/health;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_read_timeout 10s;
+        }
+
+        # Citizen chatbot REST webhook (approved).
+        location = /webhooks/rest/webhook {
+            limit_except POST OPTIONS {
+                deny all;
+            }
+            proxy_pass http://rasa_rest/webhooks/rest/webhook;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_read_timeout 120s;
+        }
+
+        # Optional lightweight Rasa root probe used by some clients (read-only).
+        location = /rasa {
+            proxy_pass http://rasa_rest/;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_read_timeout 10s;
+        }
+
+        # Authorized document download (token + sid enforced by gateway).
+        location /documents/ {
+            limit_except GET OPTIONS {
+                deny all;
+            }
+            proxy_pass http://document_gateway/documents/;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+            proxy_set_header X-Forwarded-Proto $scheme;
+            proxy_read_timeout 120s;
+        }
+
+        # Session token revoke (approved companion to document gateway).
+        location = /revoke {
+            limit_except POST OPTIONS {
+                deny all;
+            }
+            proxy_pass http://document_gateway/revoke;
+            proxy_http_version 1.1;
+            proxy_set_header Host $host;
+            proxy_set_header Content-Type $content_type;
+            proxy_read_timeout 30s;
+        }
+
+        # Explicitly block common Rasa admin / training paths if enable-api is on.
+        location ^~ /model {
+            return 404 '{"ok":false,"error":"not_found"}';
+            default_type application/json;
+        }
+        location ^~ /conversations {
+            return 404 '{"ok":false,"error":"not_found"}';
+            default_type application/json;
+        }
+        location ^~ /domain {
+            return 404 '{"ok":false,"error":"not_found"}';
+            default_type application/json;
+        }
+        location ^~ /status {
+            return 404 '{"ok":false,"error":"not_found"}';
+            default_type application/json;
+        }
+        location ^~ /socket.io {
+            return 404 '{"ok":false,"error":"not_found"}';
+            default_type application/json;
+        }
+    }
+}

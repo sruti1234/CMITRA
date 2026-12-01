@@ -1,0 +1,33 @@
+# Optional Render Blueprint (Infrastructure as Code).
+# Review in the Render dashboard before applying. Does not purchase plans by itself.
+services:
+  - type: web
+    name: cmitra-backend
+    runtime: docker
+    plan: standard
+    dockerfilePath: ./Dockerfile
+    dockerContext: .
+    healthCheckPath: /health
+    envVars:
+      - key: GOOGLE_SHEETS_ENABLED
+        value: "true"
+      - key: GOOGLE_SHEETS_SHEET_NAME
+        value: Data
+      - key: GOOGLE_SHEETS_SPREADSHEET_ID
+        sync: false
+      - key: GOOGLE_SERVICE_ACCOUNT_FILE
+        value: /etc/secrets/google_service_account.json
+      - key: DOCUMENT_GATEWAY_CORS_ORIGINS
+        sync: false
+      - key: CMITRA_FRONTEND_ORIGIN
+        sync: false
+      - key: RFAI_TEMPLATE_URL
+        sync: false
+      - key: CMITRA_DATA_DIR
+        value: /var/cmitra/data
+      - key: CMITRA_MODEL_DIR
+        value: /var/cmitra/models
+    disk:
+      name: cmitra-data
+      mountPath: /var/cmitra
+      sizeGB: 5
