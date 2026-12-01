@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import time
 from dataclasses import dataclass, field
 from enum import Enum
@@ -228,16 +229,235 @@ def _rows_to_records(values: List[List[Any]]) -> Tuple[List[str], List[Dict[str,
     return cleaned, records
 
 
-def _build_sheets_service(credentials_path: Path):
+# Read-only Sheets + Drive so smart-chip URIs can be resolved and authorized files retrieved.
+GOOGLE_READONLY_SCOPES = (
+    "https://www.googleapis.com/auth/spreadsheets.readonly",
+    "https://www.googleapis.com/auth/drive.readonly",
+)
+
+
+def _build_google_credentials(credentials_path: Path):
     from google.oauth2 import service_account
+
+    return service_account.Credentials.from_service_account_file(
+        str(credentials_path),
+        scopes=list(GOOGLE_READONLY_SCOPES),
+    )
+
+
+def _build_sheets_service(credentials_path: Path):
     from googleapiclient.discovery import build
 
-    scopes = ["https://www.googleapis.com/auth/spreadsheets.readonly"]
-    credentials = service_account.Credentials.from_service_account_file(
-        str(credentials_path),
-        scopes=scopes,
-    )
+    credentials = _build_google_credentials(credentials_path)
     return build("sheets", "v4", credentials=credentials, cache_discovery=False)
+
+
+def _build_drive_service(credentials_path: Path):
+    from googleapiclient.discovery import build
+
+    credentials = _build_google_credentials(credentials_path)
+    return build("drive", "v3", credentials=credentials, cache_discovery=False)
+
+
+def column_index_to_a1(index_zero_based: int) -> str:
+    """Convert 0-based column index to A1 column letters (0 -> A, 27 -> AB)."""
+    if index_zero_based < 0:
+        raise ValueError("column index must be >= 0")
+    n = index_zero_based + 1
+    letters = ""
+    while n:
+        n, rem = divmod(n - 1, 26)
+        letters = chr(65 + rem) + letters
+    return letters
+
+
+def extract_link_candidates_from_cell(cell: Dict[str, Any]) -> List[Dict[str, str]]:
+    """Extract URI candidates from Sheets CellData (chips, hyperlinks, HYPERLINK formulas)."""
+    if not isinstance(cell, dict):
+        return []
+    found: List[Dict[str, str]] = []
+
+    for run in cell.get("chipRuns") or []:
+        if not isinstance(run, dict):
+            continue
+        props = ((run.get("chip") or {}).get("richLinkProperties") or {})
+        uri = str(props.get("uri") or "").strip()
+        if uri:
+            found.append(
+                {
+                    "uri": uri,
+                    "mimeType": str(props.get("mimeType") or "").strip(),
+                    "source": "chipRuns",
+                }
+            )
+
+    hyperlink = str(cell.get("hyperlink") or "").strip()
+    if hyperlink:
+        found.append({"uri": hyperlink, "mimeType": "", "source": "hyperlink"})
+
+    user_entered = cell.get("userEnteredValue") or {}
+    formula = str(user_entered.get("formulaValue") or "").strip()
+    if formula.upper().startswith("=HYPERLINK"):
+        match = re.search(r'HYPERLINK\s*\(\s*"([^"]+)"', formula, flags=re.IGNORECASE)
+        if match:
+            found.append({"uri": match.group(1).strip(), "mimeType": "", "source": "hyperlink_formula"})
+
+    for key in ("formattedValue", "effectiveValue"):
+        value = cell.get(key)
+        text = ""
+        if isinstance(value, dict):
+            text = str(value.get("stringValue") or "").strip()
+        else:
+            text = str(value or "").strip()
+        if text.lower().startswith(("http://", "https://")):
+            found.append({"uri": text, "mimeType": "", "source": key})
+
+    unique: List[Dict[str, str]] = []
+    seen = set()
+    for item in found:
+        uri = item["uri"]
+        if uri in seen:
+            continue
+        seen.add(uri)
+        unique.append(item)
+    return unique
+
+
+def fetch_draft_location_cell(
+    *,
+    row_number: int,
+    config: Optional[SheetsConfig] = None,
+    draft_header: str = "DRAFT_LOCATION",
+) -> Dict[str, Any]:
+    """Fetch DRAFT_LOCATION CellData (including smart-chip metadata) for one row."""
+    config = config or load_sheets_config()
+    if not config.can_use_live:
+        raise RuntimeError("Google Sheets unavailable for cell metadata retrieval.")
+    if int(row_number) < 2:
+        raise ValueError("row_number must reference a data row (>= 2).")
+
+    # Header row from values API (stable header names; positions may shift).
+    snapshot = fetch_sheet_values(config=config, force_refresh=True)
+    try:
+        col_index = snapshot.headers.index(draft_header)
+    except ValueError as exc:
+        raise RuntimeError(f"Header {draft_header!r} not found in live sheet.") from exc
+
+    a1 = f"'{config.sheet_name}'!{column_index_to_a1(col_index)}{int(row_number)}"
+    service = _build_sheets_service(config.credentials_path)
+    response = (
+        service.spreadsheets()
+        .get(
+            spreadsheetId=config.spreadsheet_id,
+            ranges=[a1],
+            includeGridData=True,
+            fields=(
+                "sheets(data(rowData(values("
+                "formattedValue,userEnteredValue,effectiveValue,hyperlink,textFormatRuns,chipRuns"
+                "))))"
+            ),
+        )
+        .execute()
+    )
+    try:
+        cell = response["sheets"][0]["data"][0]["rowData"][0]["values"][0]
+    except (KeyError, IndexError, TypeError):
+        cell = {}
+    candidates = extract_link_candidates_from_cell(cell if isinstance(cell, dict) else {})
+    formatted = ""
+    if isinstance(cell, dict):
+        formatted = str(cell.get("formattedValue") or "").strip()
+    return {
+        "range": a1,
+        "formatted_value": formatted,
+        "candidates": candidates,
+        "cell": cell if isinstance(cell, dict) else {},
+    }
+
+
+def resolve_draft_location_reference(
+    record: Dict[str, Any],
+    *,
+    config: Optional[SheetsConfig] = None,
+    force_cell_metadata: bool = True,
+) -> Dict[str, Any]:
+    """Resolve DRAFT_LOCATION for a complaint record using live cell metadata when possible.
+
+    Returns a sanitized resolution dict for officer-draft retrieval. Does not log raw URIs
+    in callers; callers should use ``resolved_uri`` privately.
+    """
+    config = config or load_sheets_config()
+    display = str(record.get("DRAFT_LOCATION") or record.get("Draft Location") or "").strip()
+    row_number = record.get("__row_number__")
+    # Recover sheet row when internal key was stripped from a prior coerce/slot payload.
+    if force_cell_metadata and config.can_use_live and not row_number:
+        ncrp = str(record.get("__ncrp_id__") or record.get("NCRP id") or record.get("CRN") or "").strip()
+        if ncrp:
+            try:
+                from ncrp_utils import normalize_ncrp_id
+
+                target = normalize_ncrp_id(ncrp) or ncrp
+                snapshot = fetch_sheet_values(config=config, force_refresh=True)
+                for live_row in snapshot.records:
+                    live_ncrp = str(
+                        live_row.get("__ncrp_id__")
+                        or live_row.get("NCRP id")
+                        or live_row.get("CRN")
+                        or ""
+                    ).strip()
+                    live_norm = normalize_ncrp_id(live_ncrp) or live_ncrp
+                    if live_norm == target and live_row.get("__row_number__"):
+                        row_number = live_row.get("__row_number__")
+                        if not display:
+                            display = str(live_row.get("DRAFT_LOCATION") or "").strip()
+                        break
+            except Exception:
+                pass
+    result: Dict[str, Any] = {
+        "display_value": display,
+        "resolved_uri": "",
+        "mime_type": "",
+        "source": "values_api",
+        "candidate_count": 0,
+        "ambiguous": False,
+        "diagnostic": "",
+    }
+
+    if force_cell_metadata and config.can_use_live and row_number:
+        try:
+            cell_info = fetch_draft_location_cell(row_number=int(row_number), config=config)
+            candidates = cell_info.get("candidates") or []
+            result["candidate_count"] = len(candidates)
+            result["display_value"] = cell_info.get("formatted_value") or display
+            if len(candidates) > 1:
+                # Conflicting file references — do not pick arbitrarily.
+                uris = [c.get("uri") for c in candidates if c.get("uri")]
+                if len(set(uris)) > 1:
+                    result["ambiguous"] = True
+                    result["diagnostic"] = "multiple_conflicting_draft_location_uris"
+                    result["source"] = "cell_metadata"
+                    return result
+            if candidates:
+                chosen = candidates[0]
+                result["resolved_uri"] = chosen.get("uri") or ""
+                result["mime_type"] = chosen.get("mimeType") or ""
+                result["source"] = chosen.get("source") or "cell_metadata"
+                return result
+            # No chip/hyperlink — fall through to display/text value.
+            result["source"] = "cell_metadata_no_uri"
+            result["diagnostic"] = "draft_location_cell_has_no_link_uri"
+        except Exception as exc:
+            result["diagnostic"] = f"cell_metadata_unavailable:{type(exc).__name__}"
+
+    # Fallback: values-API / record text (URL string or local ref). Never treat a bare
+    # smart-chip filename as a Drive URI.
+    if display.lower().startswith(("http://", "https://")):
+        result["resolved_uri"] = display
+        result["source"] = "record_text_url"
+    else:
+        result["resolved_uri"] = display
+        result["source"] = "record_text_local_or_label"
+    return result
 
 
 def fetch_sheet_values(

@@ -97,7 +97,7 @@ class TestRouting(unittest.TestCase):
 
     def _route(self, dispatcher, tracker, record):
         original = actions.find_record_lookup
-        actions.find_record_lookup = lambda _n: {
+        actions.find_record_lookup = lambda _n, **_kwargs: {
             "status": actions.LookupStatus.FOUND,
             "record": record,
             "snapshot": {},
@@ -221,8 +221,16 @@ class TestRouting(unittest.TestCase):
         blob = self._blob(d)
         titles = [b.get("title") for b in self._buttons(d)]
         self.assertIn("additional information regarding your complaint is required", blob.lower())
-        self.assertEqual(titles, ["Download RFAI/RFI Template", "Contact C-Mitra"])
-        self.assertNotIn("Download Draft Again", titles)
+        self.assertEqual(
+            titles,
+            ["Download Draft Again", "Download RFAI/RFI Template", "Contact C-Mitra"],
+        )
+        self.assertTrue(
+            any(
+                (b.get("payload") or "").startswith("https://form.jotform.com/")
+                for b in self._buttons(d)
+            )
+        )
         self.assertNotIn("PO BOX #501", blob)
         self.assertNotIn("An officer will generate your complaint draft", blob)
 
@@ -233,7 +241,7 @@ class TestRouting(unittest.TestCase):
             "Inward Receipt Status": "No",
             "C-Mitra Status": "0-FIR Filed by C-Mitra",
             "DRAFT_GENERATED": "YES",
-            "DRAFT_LOCATION": "https://drive.google.com/drive/folders/x",
+            "DRAFT_LOCATION": "https://drive.google.com/file/d/abc123XYZ/view",
             "LAST_UPDATED": "",
         }
         self._route(d, self._tracker(crn="33704260015851"), record)
@@ -257,16 +265,67 @@ class TestRouting(unittest.TestCase):
         blob = self._blob(d)
         self.assertIn("Helpdesk Number: 040-4189-3111", blob)
         self.assertIn("An officer will generate your complaint draft", blob)
-        self.assertEqual(self._buttons(d), [])
+        self.assertEqual(
+            [b.get("title") for b in self._buttons(d)],
+            ["Download Draft Again", "Contact C-Mitra"],
+        )
 
-    def test_blank_inward(self):
+    def test_blank_inward_with_rfi_offers_rfai(self):
         d = self._dispatcher()
         record = {"NCRP id": "9", "Inward Receipt Status": "", "C-Mitra Status": "RFI sent"}
         self._route(d, self._tracker(crn="9"), record)
         blob = self._blob(d)
+        titles = [b.get("title") for b in self._buttons(d)]
+        self.assertIn("additional information regarding your complaint is required", blob.lower())
+        self.assertEqual(
+            titles,
+            ["Download Draft Again", "Download RFAI/RFI Template", "Contact C-Mitra"],
+        )
+        self.assertNotIn("unable to confirm the latest status", blob.lower())
+
+    def test_blank_inward_without_rfi_unavailable(self):
+        d = self._dispatcher()
+        record = {"NCRP id": "9", "Inward Receipt Status": "", "C-Mitra Status": "0-FIR Filed by C-Mitra"}
+        self._route(d, self._tracker(crn="9"), record)
+        blob = self._blob(d)
+        titles = [b.get("title") for b in self._buttons(d)]
         self.assertIn("unable to confirm the latest status", blob.lower())
-        self.assertNotIn("Download RFAI/RFI Template", blob)
-        self.assertNotIn("Download RFAI Template", blob)
+        self.assertIn("Download Draft Again", titles)
+        self.assertNotIn("Download RFAI/RFI Template", titles)
+
+    def test_unknown_inward_unavailable(self):
+        d = self._dispatcher()
+        record = {"NCRP id": "9", "Inward Receipt Status": "maybe", "C-Mitra Status": "RFI sent"}
+        self._route(d, self._tracker(crn="9"), record)
+        blob = self._blob(d)
+        titles = [b.get("title") for b in self._buttons(d)]
+        self.assertIn("unable to confirm the latest status", blob.lower())
+        self.assertIn("Download Draft Again", titles)
+        self.assertNotIn("Download RFAI/RFI Template", titles)
+
+    def test_inward_yes_fir_to_ps_offers_draft_button(self):
+        d = self._dispatcher()
+        record = {
+            "NCRP id": "33704260023457",
+            "Inward Receipt Status": "Yes",
+            "PS FIR Date": "7/9/2026",
+            "PS Name @ FIR": "nallkunta",
+            "FIR or Petty?": "Zero FIR",
+            "FIR/PMS Number": "0-880/2026",
+            "DRAFT_GENERATED": "YES",
+            "DRAFT_LOCATION": "x",
+        }
+        events = self._route(d, self._tracker(crn="33704260023457"), record)
+        titles = [b.get("title") for b in self._buttons(d)]
+        self.assertEqual(titles, ["Download Draft Again", "Contact C-Mitra"])
+        self.assertNotIn("Thank you for connecting", self._blob(d))
+        slot_ok = False
+        for e in events:
+            name = getattr(e, "key", None) or (e.get("name") if isinstance(e, dict) else None)
+            val = getattr(e, "value", None) if not isinstance(e, dict) else e.get("value")
+            if name == "saved_draft_pdf_path" and val == actions.CTX_DRAFT_AGAIN_NO_RESUBMIT:
+                slot_ok = True
+        self.assertTrue(slot_ok)
 
     def test_rfai_template_jotform_link(self):
         d = self._dispatcher()

@@ -22,6 +22,7 @@ from urllib.parse import parse_qs, urlparse
 
 from officer_draft_access import (
     SECURE_DRAFT_ROOT,
+    download_drive_file_bytes,
     ensure_secure_draft_dirs,
     mark_token_used,
     revoke_tokens_for_sender,
@@ -98,6 +99,30 @@ class DocumentGatewayHandler(BaseHTTPRequestHandler):
 
         record = check["record"]
         kind = record.get("source_kind") or ""
+
+        # Authorized backend Drive download (service account) — preferred for file smart chips.
+        if kind == "drive_file":
+            file_id = (record.get("drive_file_id") or "").strip()
+            if not file_id:
+                self._send_json(404, {"ok": False, "error": "drive_file_id_missing"})
+                return
+            data, mime, err = download_drive_file_bytes(file_id)
+            if err or data is None:
+                self._send_json(404, {"ok": False, "error": err or "drive_download_failed"})
+                return
+            filename = record.get("display_name") or "officer_draft.pdf"
+            mark_token_used(token)
+            self.send_response(200)
+            self.send_header("Content-Type", mime or record.get("mime_type") or "application/pdf")
+            self.send_header("Content-Length", str(len(data)))
+            self.send_header("Content-Disposition", f'attachment; filename="{filename}"')
+            self.send_header("Cache-Control", "no-store")
+            self.send_header("Access-Control-Allow-Origin", "*")
+            self.send_header("X-CMitra-Access", "drive-authorized-download")
+            self.end_headers()
+            self.wfile.write(data)
+            return
+
         if kind == "drive":
             drive_url = (record.get("drive_url") or "").strip()
             if not drive_url:

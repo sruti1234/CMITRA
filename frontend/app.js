@@ -343,12 +343,18 @@ const addButtonRow = (buttons, contextText = "") => {
       if (!payload) return;
       flowStarted = true;
       addMessage(button.textContent, "user");
+      // External form / document URLs (e.g. RFAI JotForm) — open directly; do not send to Rasa.
+      if (/^https?:\/\//i.test(payload)) {
+        window.open(payload, "_blank", "noopener,noreferrer");
+        return;
+      }
       // After Yes – Download Draft, open an already-issued secure_document link if present.
       const chatText = messagesEl.innerText || "";
       if (
         payload === "/download_officer_draft" ||
         (payload === "/speak_yes" &&
-          (chatText.includes("Would you like to download your complaint draft?") ||
+          (button.textContent.includes("Download Draft") ||
+            chatText.includes("Would you like to download your complaint draft?") ||
             chatText.includes("Download Draft Again") ||
             chatText.includes("download your complaint draft again")))
       ) {

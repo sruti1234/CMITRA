@@ -50,13 +50,13 @@ class TestInwardRouting(unittest.TestCase):
             "NCRP id": "33704260015851",
             "C-Mitra Status": "0-FIR Filed by C-Mitra",
             "DRAFT_GENERATED": "YES",
-            "DRAFT_LOCATION": "https://drive.google.com/drive/folders/1Jlaln2kFqfmhSJdS0W1gW0yGuKo_Q7kt?usp=sharing",
+            "DRAFT_LOCATION": "https://drive.google.com/file/d/abc123XYZ/view?usp=sharing",
             "Inward Receipt Status": "No",
             "LAST_UPDATED": "",
         }
         tracker = self._tracker(crn="33704260015851", verification_value="9876543210", record_json="{}")
         original = actions.find_record_lookup
-        actions.find_record_lookup = lambda _n: {
+        actions.find_record_lookup = lambda _n, **_kwargs: {
             "status": actions.LookupStatus.FOUND,
             "record": record,
             "snapshot": {"primary_field": "NCRP id"},
@@ -91,7 +91,7 @@ class TestInwardRouting(unittest.TestCase):
         }
         tracker = self._tracker(crn="33704260015298")
         original = actions.find_record_lookup
-        actions.find_record_lookup = lambda _n: {
+        actions.find_record_lookup = lambda _n, **_kwargs: {
             "status": actions.LookupStatus.FOUND,
             "record": record,
             "snapshot": {},
@@ -100,7 +100,10 @@ class TestInwardRouting(unittest.TestCase):
             actions.route_after_summary_confirmation(dispatcher, tracker, record, {})
             blob = "\n".join(c.kwargs.get("text") or "" for c in dispatcher.utter_message.call_args_list)
             self.assertIn("additional information regarding your complaint is required", blob.lower())
-            self.assertNotIn("Download Draft Again", blob)
+            buttons = []
+            for c in dispatcher.utter_message.call_args_list:
+                buttons.extend(c.kwargs.get("buttons") or [])
+            self.assertIn("Download Draft Again", [b.get("title") for b in buttons])
         finally:
             actions.find_record_lookup = original
 
@@ -119,7 +122,7 @@ class TestInwardRouting(unittest.TestCase):
         }
         tracker = self._tracker(crn="33704260023457")
         original = actions.find_record_lookup
-        actions.find_record_lookup = lambda _n: {
+        actions.find_record_lookup = lambda _n, **_kwargs: {
             "status": actions.LookupStatus.FOUND,
             "record": record,
             "snapshot": {},

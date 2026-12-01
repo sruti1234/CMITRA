@@ -41,11 +41,18 @@ class TestDraftResolution(unittest.TestCase):
             "invalid",
         )
 
-    def test_drive_url(self):
+    def test_drive_folder_rejected(self):
         url = "https://drive.google.com/drive/folders/1Jlaln2kFqfmhSJdS0W1gW0yGuKo_Q7kt?usp=sharing"
         res = resolve_officer_draft("33704260015851", url)
-        self.assertEqual(res.status, "ready_drive")
-        self.assertEqual(res.kind, "drive")
+        self.assertEqual(res.status, "invalid")
+        self.assertEqual(res.kind, "drive_folder")
+        self.assertEqual(res.diagnostic, "drive_folder_requires_specific_file_link")
+
+    def test_drive_file_url_classified(self):
+        from officer_draft_access import classify_draft_location
+
+        url = "https://drive.google.com/file/d/abc123XYZ/view?usp=sharing"
+        self.assertEqual(classify_draft_location(url), "drive_file")
 
     def test_local_fixture(self):
         self.assertTrue(FIXTURE_PDF.is_file(), "fixture PDF missing")
@@ -87,7 +94,7 @@ class TestRoutingHelpers(unittest.TestCase):
         }
         # Patch lookup to return same record
         original = actions.find_record_lookup
-        actions.find_record_lookup = lambda _n: {
+        actions.find_record_lookup = lambda _n, **_kwargs: {
             "status": actions.LookupStatus.FOUND,
             "record": record,
             "snapshot": {"primary_field": "NCRP id", "headers": list(record.keys())},
@@ -126,7 +133,7 @@ class TestRoutingHelpers(unittest.TestCase):
             "Inward Receipt Status": "No",
         }
         original = actions.find_record_lookup
-        actions.find_record_lookup = lambda _n: {
+        actions.find_record_lookup = lambda _n, **_kwargs: {
             "status": actions.LookupStatus.FOUND,
             "record": record,
             "snapshot": {"primary_field": "NCRP id"},
@@ -135,7 +142,10 @@ class TestRoutingHelpers(unittest.TestCase):
             actions.route_after_summary_confirmation(dispatcher, tracker, record, {})
             joined = "\n".join(call.kwargs.get("text") or "" for call in dispatcher.utter_message.call_args_list)
             self.assertIn("additional information regarding your complaint is required", joined.lower())
-            self.assertNotIn("Download Draft Again", joined)
+            buttons = []
+            for call in dispatcher.utter_message.call_args_list:
+                buttons.extend(call.kwargs.get("buttons") or [])
+            self.assertIn("Download Draft Again", [b.get("title") for b in buttons])
             self.assertNotIn("secure_document/", joined)
         finally:
             actions.find_record_lookup = original
@@ -155,7 +165,7 @@ class TestRoutingHelpers(unittest.TestCase):
             "NCRP id": "33704260015851",
             "C-Mitra Status": "0-FIR Filed by C-Mitra",
             "DRAFT_GENERATED": "YES",
-            "DRAFT_LOCATION": "https://drive.google.com/drive/folders/1Jlaln2kFqfmhSJdS0W1gW0yGuKo_Q7kt?usp=sharing",
+            "DRAFT_LOCATION": "https://drive.google.com/file/d/abc123XYZ/view?usp=sharing",
             "Inward Receipt Status": "No",
             # Placeholder Zero FIR serial must not preempt Inward NO draft offer.
             "FIR or Petty?": "Zero FIR",
@@ -163,7 +173,7 @@ class TestRoutingHelpers(unittest.TestCase):
             "FIR/PMS Number": "0",
         }
         original = actions.find_record_lookup
-        actions.find_record_lookup = lambda _n: {
+        actions.find_record_lookup = lambda _n, **_kwargs: {
             "status": actions.LookupStatus.FOUND,
             "record": record,
             "snapshot": {"primary_field": "NCRP id"},

@@ -18,11 +18,13 @@ from google_sheets_data import (
     fetch_sheet_values,
     load_sheets_config,
     lookup_ncrp_in_snapshot,
+    resolve_draft_location_reference,
 )
 from ncrp_utils import normalize_ncrp_id as normalize_ncrp_id_optional
 from officer_draft_access import (
     issue_download_token,
     resolve_officer_draft,
+    revoke_tokens_for_sender,
     secure_document_ref,
 )
 
@@ -236,10 +238,14 @@ def select_verification_field(snapshot: Dict[str, Any], record: Optional[Dict[st
 
 
 def coerce_record(record: Dict[str, Any]) -> OrderedDict[str, Any]:
+    """Normalize a complaint record while preserving live-sheet internal keys.
+
+    ``__row_number__`` must survive lookup/coercion: Download Draft Again uses it to
+    re-read DRAFT_LOCATION cell metadata (smart-chip URIs). Stripping it caused the
+    values-API filename fallback and the citizen-facing missing-document failure.
+    """
     ordered = OrderedDict()
     for key, value in record.items():
-        if key == "__row_number__":
-            continue
         ordered[key] = value
     return ordered
 
@@ -494,13 +500,16 @@ def _lookup_from_sqlite_snapshot(
     }
 
 
-def resolve_complaint_lookup(record_input: str) -> Dict[str, Any]:
+def resolve_complaint_lookup(record_input: str, *, force_refresh: bool = False) -> Dict[str, Any]:
     """Authoritative lookup: Google Sheets when live; SQLite cache as fallback.
 
     Distinguishes found / not_found / source_unavailable / invalid_input /
     duplicate_inconsistent. A successful Sheets response with no match does
     NOT fall back to an outdated SQLite row that may have been removed.
     Conflicting duplicate NCRPs remain blocked on live and cached paths.
+
+    ``force_refresh=True`` bypasses the Sheets memory cache (required for
+    Download Draft Again so DRAFT_LOCATION smart-chip updates are visible).
     """
     identifier = normalize_ncrp_id(record_input)
     if not identifier:
@@ -516,7 +525,7 @@ def resolve_complaint_lookup(record_input: str) -> Dict[str, Any]:
     config = load_sheets_config()
     if config.can_use_live:
         try:
-            sheet_snapshot = fetch_sheet_values(config=config, force_refresh=False)
+            sheet_snapshot = fetch_sheet_values(config=config, force_refresh=force_refresh)
             _maybe_sync_sheet_into_sqlite(sheet_snapshot)
             result = lookup_ncrp_in_snapshot(identifier, sheet_snapshot)
             dataset = dict(result.snapshot or sheet_snapshot.to_dataset_dict())
@@ -643,9 +652,9 @@ def find_record_by_primary_field(record_input: str) -> Tuple[Optional[OrderedDic
     return None, lookup.get("snapshot") or load_dataset_snapshot()
 
 
-def find_record_lookup(record_input: str) -> Dict[str, Any]:
+def find_record_lookup(record_input: str, *, force_refresh: bool = False) -> Dict[str, Any]:
     """Full lookup result including status flags for action handlers."""
-    return resolve_complaint_lookup(record_input)
+    return resolve_complaint_lookup(record_input, force_refresh=force_refresh)
 
 
 def load_record_from_slots(tracker: Tracker) -> Tuple[Optional[OrderedDict[str, Any]], Dict[str, Any]]:
@@ -1013,25 +1022,67 @@ def utter_thank_you(dispatcher: CollectingDispatcher) -> None:
 
 
 def utter_status_unavailable(dispatcher: CollectingDispatcher) -> None:
+    """Legacy closer — prefer ``offer_status_unavailable_with_draft`` for citizen branches."""
     dispatcher.utter_message(text=STATUS_UNAVAILABLE_MESSAGE)
     utter_thank_you(dispatcher)
 
 
-def utter_case_b_contact_officer(dispatcher: CollectingDispatcher) -> None:
-    """Screen 10 — Contact Officer (Case B: officer draft not generated)."""
-    dispatcher.utter_message(
-        text=(
-            "Please contact the C-Mitra Helpdesk directly to speak with an officer who can assist you.\n\n"
-            f"{HELPDESK_CONTACT_BLOCK}"
-        )
+def offer_status_unavailable_with_draft(
+    dispatcher: CollectingDispatcher,
+    *,
+    include_submission_instructions: bool,
+) -> List[Dict[Text, Any]]:
+    return offer_status_with_draft_button(
+        dispatcher,
+        STATUS_UNAVAILABLE_MESSAGE,
+        include_submission_instructions=include_submission_instructions,
+        extra_buttons=[contact_cmitra_button()],
     )
-    dispatcher.utter_message(
-        text=(
+
+
+def draft_download_button() -> Dict[str, str]:
+    return {"title": "Download Draft Again", "payload": "/speak_yes"}
+
+
+def contact_cmitra_button() -> Dict[str, str]:
+    return {"title": "Contact C-Mitra", "payload": "/contact_direct_officer"}
+
+
+def offer_status_with_draft_button(
+    dispatcher: CollectingDispatcher,
+    text: str,
+    *,
+    include_submission_instructions: bool,
+    extra_buttons: Optional[List[Dict[str, str]]] = None,
+) -> List[Dict[Text, Any]]:
+    """Show a status message with Download Draft Again available in every branch.
+
+    Keeps the verified session open (no AllSlotsReset / ConversationPaused) so the
+    citizen can click the draft button. Uses trained ``/speak_yes`` + context sentinel.
+    """
+    buttons: List[Dict[str, str]] = [draft_download_button()]
+    if extra_buttons:
+        buttons.extend(extra_buttons)
+    dispatcher.utter_message(text=text, buttons=buttons)
+    ctx = CTX_DRAFT_AGAIN if include_submission_instructions else CTX_DRAFT_AGAIN_NO_RESUBMIT
+    return [SlotSet("saved_draft_pdf_path", ctx)]
+
+
+def utter_case_b_contact_officer(
+    dispatcher: CollectingDispatcher,
+) -> List[Dict[Text, Any]]:
+    """Screen 10 — Contact Officer (Case B) with draft download still offered."""
+    return offer_status_with_draft_button(
+        dispatcher,
+        (
+            "Please contact the C-Mitra Helpdesk directly to speak with an officer who can assist you.\n\n"
+            f"{HELPDESK_CONTACT_BLOCK}\n\n"
             "An officer will generate your complaint draft and assist you with the next steps. "
             "Please have your NCRP CRN ready when you call."
-        )
+        ),
+        include_submission_instructions=True,
+        extra_buttons=[contact_cmitra_button()],
     )
-    utter_thank_you(dispatcher)
 
 
 def utter_helpdesk_contact_and_end(dispatcher: CollectingDispatcher) -> List[Dict[Text, Any]]:
@@ -1144,12 +1195,49 @@ def deliver_authorized_officer_draft(
     *,
     include_submission_instructions: bool = True,
 ) -> List[Dict[Text, Any]]:
-    """Issue a session-bound officer draft link (never generates a document)."""
+    """Issue a session-bound officer draft link (never generates a document).
+
+    Always re-resolves DRAFT_LOCATION from live Sheets cell metadata when possible
+    so smart-chip / URL replacements are reflected without restart or retrain.
+    """
     crn = normalize_ncrp_id(tracker.get_slot("crn") or "") or normalize_ncrp_id(
         record_field_ci(record, "NCRP id", "CRN")[1]
     )
-    attrs = get_officer_draft_attrs(record)
-    resolution = resolve_officer_draft(crn or "", attrs.get("DRAFT_LOCATION") or "")
+
+    # Live refresh: bypass values cache and read current DRAFT_LOCATION cell metadata.
+    live_record = record
+    if crn:
+        lookup = find_record_lookup(crn, force_refresh=True)
+        if lookup.get("status") == LookupStatus.DUPLICATE_INCONSISTENT:
+            dispatcher.utter_message(
+                text=(
+                    "Multiple inconsistent records were found for this NCRP ID. "
+                    f"Document access is blocked. Please contact C-Mitra Helpdesk.\n{HELPLINE_BLOCK}"
+                )
+            )
+            utter_thank_you(dispatcher)
+            return [SlotSet("saved_draft_pdf_path", None), AllSlotsReset(), ConversationPaused()]
+        if lookup.get("status") == LookupStatus.FOUND and lookup.get("record"):
+            live_record = lookup["record"]
+            # Re-check Case A eligibility against the freshest officer draft flags.
+            if not is_case_a_officer_draft(get_officer_draft_attrs(live_record)):
+                utter_missing_officer_draft(dispatcher)
+                if include_submission_instructions:
+                    utter_inward_no_completion(dispatcher, crn)
+                else:
+                    utter_thank_you(dispatcher)
+                return [SlotSet("saved_draft_pdf_path", None), AllSlotsReset(), ConversationPaused()]
+
+    location_info = resolve_draft_location_reference(live_record, force_cell_metadata=True)
+    attrs = get_officer_draft_attrs(live_record)
+    display_location = attrs.get("DRAFT_LOCATION") or location_info.get("display_value") or ""
+    resolution = resolve_officer_draft(
+        crn or "",
+        display_location,
+        resolved_uri=location_info.get("resolved_uri") or "",
+        mime_hint=location_info.get("mime_type") or "",
+        ambiguous=bool(location_info.get("ambiguous")),
+    )
     if resolution.status not in {"ready_local", "ready_drive"}:
         utter_missing_officer_draft(dispatcher)
         if include_submission_instructions:
@@ -1164,6 +1252,8 @@ def deliver_authorized_officer_draft(
             utter_thank_you(dispatcher)
         return [SlotSet("saved_draft_pdf_path", None), AllSlotsReset(), ConversationPaused()]
 
+    # Ensure prior session tokens cannot open a superseded draft.
+    revoke_tokens_for_sender(str(tracker.sender_id or ""))
     token = issue_download_token(
         ncrp_id=crn or "",
         sender_id=tracker.sender_id,
@@ -1178,7 +1268,16 @@ def deliver_authorized_officer_draft(
         return [SlotSet("saved_draft_pdf_path", None), AllSlotsReset(), ConversationPaused()]
 
     ref = secure_document_ref(token)
-    if resolution.kind == "drive":
+    if resolution.kind == "drive_file":
+        dispatcher.utter_message(
+            text=(
+                "Your authorized officer draft download link is ready for this verified session.\n"
+                f"{ref}\n\n"
+                "Opening the link starts the download of the officer-generated complaint document "
+                "authorized for this session."
+            )
+        )
+    elif resolution.kind == "drive":
         dispatcher.utter_message(
             text=(
                 "Your authorized officer draft link is ready. "
@@ -1210,17 +1309,18 @@ def offer_download_draft_again_inward_no(
     record: Dict[str, Any],
 ) -> List[Dict[Text, Any]]:
     """Inward NO + Case A — signed draft not received + Download Draft Again only."""
-    dispatcher.utter_message(
-        text=(
+    _ = (tracker, record)
+    return offer_status_with_draft_button(
+        dispatcher,
+        (
             "Your complaint draft has been generated by the C-Mitra officer. However, we have not yet "
             "received your signed complaint draft.\n\n"
             "Kindly submit your signed complaint draft to the C-Mitra Helpdesk at the earliest so that we "
             "can initiate further processing of your complaint.\n\n"
             "If required, you can download your complaint draft again using the option below."
         ),
-        buttons=[{"title": "Download Draft Again", "payload": "/speak_yes"}],
+        include_submission_instructions=True,
     )
-    return [SlotSet("saved_draft_pdf_path", CTX_DRAFT_AGAIN)]
 
 
 def offer_inward_yes_received_pending(
@@ -1229,41 +1329,62 @@ def offer_inward_yes_received_pending(
     record: Dict[str, Any],
 ) -> List[Dict[Text, Any]]:
     """Inward YES + empty PS FIR Date + empty FIR or Petty?"""
-    dispatcher.utter_message(
-        text=(
+    _ = (tracker, record)
+    return offer_status_with_draft_button(
+        dispatcher,
+        (
             "Your signed complaint draft has been received by the C-Mitra Helpdesk.\n\n"
             "We will shortly initiate the necessary processing of your complaint.\n\n"
             "In the meantime, if you require any assistance, please contact the C-Mitra Helpdesk.\n\n"
             "Helpline: 040-4189-3111\n"
             "Available Hours: 08:00 AM – 08:00 PM, all days."
         ),
-        buttons=[
-            {"title": "Download Draft Again", "payload": "/speak_yes"},
-            {"title": "Contact C-Mitra", "payload": "/contact_direct_officer"},
-        ],
+        include_submission_instructions=False,
+        extra_buttons=[contact_cmitra_button()],
     )
-    return [SlotSet("saved_draft_pdf_path", CTX_DRAFT_AGAIN_NO_RESUBMIT)]
 
 
 def offer_pending_rfai(
     dispatcher: CollectingDispatcher,
     tracker: Tracker,
     record: Dict[str, Any],
+    *,
+    include_submission_instructions: bool = True,
 ) -> List[Dict[Text, Any]]:
-    """Inward NO + C-Mitra Status contains RFI/RFAI."""
+    """RFI/RFAI branch — form link + draft download + contact (trained intents only)."""
     _ = (tracker, record)
-    dispatcher.utter_message(
-        text=(
-            "Additional information regarding your complaint is required to proceed further "
-            "with your case.\n\n"
-            "Kindly download and complete the RFAI form with the required information.\n\n"
-            "If you require any assistance, please contact the C-Mitra Helpdesk."
-        ),
-        buttons=[
-            {"title": "Download RFAI/RFI Template", "payload": "/speak_yes"},
-            {"title": "Contact C-Mitra", "payload": "/contact_direct_officer"},
-        ],
+    form_url = approved_rfai_template_url()
+    form_line = (
+        f"Kindly open and complete the RFAI form using the link below:\n{form_url}\n\n"
+        if form_url
+        else "Kindly download and complete the RFAI form with the required information.\n\n"
     )
+    extra: List[Dict[str, str]] = []
+    if form_url:
+        # Direct URL payload — frontend opens it without consuming /speak_yes (draft uses /speak_yes).
+        extra.append({"title": "Download RFAI/RFI Template", "payload": form_url})
+    else:
+        extra.append({"title": "Download RFAI/RFI Template", "payload": "/speak_yes"})
+    extra.append(contact_cmitra_button())
+
+    text = (
+        "Additional information regarding your complaint is required to proceed further "
+        "with your case.\n\n"
+        f"{form_line}"
+        "If you require any assistance, please contact the C-Mitra Helpdesk.\n\n"
+        "You may also download your complaint draft using the option below when an officer draft is available."
+    )
+    if form_url:
+        return offer_status_with_draft_button(
+            dispatcher,
+            text,
+            include_submission_instructions=include_submission_instructions,
+            extra_buttons=extra,
+        )
+
+    # No hosted form URL — keep legacy /speak_yes → RFAI template path; draft via ActionDownload is unavailable
+    # on the packaged model, so surface draft after explaining the form is helpdesk-assisted.
+    dispatcher.utter_message(text=text, buttons=extra)
     return [SlotSet("saved_draft_pdf_path", CTX_RFAI_TEMPLATE)]
 
 
@@ -1359,27 +1480,32 @@ def route_inward_yes(
     record: Dict[str, Any],
     crn: Optional[str],
 ) -> List[Dict[Text, Any]]:
-    """Authoritative Inward YES tree: PS FIR Date → FIR or Petty? → pending received."""
+    """Authoritative Inward YES tree: PS FIR Date → FIR or Petty? → pending received.
+
+    Every citizen-facing status branch includes Download Draft Again (no resubmit copy).
+    """
+    _ = crn
     ps_date_raw = record_field_ci(record, "PS FIR Date")[1]
     date_kind = classify_ps_fir_date(ps_date_raw)
+    contact = [contact_cmitra_button()]
 
     if date_kind == "valid":
         ps_name = display_value(record_field_ci(record, "PS Name @ FIR")[1]) or "Not recorded"
         ps_date = display_value(ps_date_raw)
-        dispatcher.utter_message(
-            text=(
+        return offer_status_with_draft_button(
+            dispatcher,
+            (
                 "Your FIR has been sent to the respective police station for further processing.\n\n"
                 f"Police Station: {ps_name}\n\n"
                 f"Date: {ps_date}\n\n"
                 "For further information regarding your case, please contact the concerned police station."
-            )
+            ),
+            include_submission_instructions=False,
+            extra_buttons=contact,
         )
-        utter_thank_you(dispatcher)
-        return [AllSlotsReset(), ConversationPaused()]
 
     if date_kind == "invalid":
-        utter_status_unavailable(dispatcher)
-        return [AllSlotsReset(), ConversationPaused()]
+        return offer_status_unavailable_with_draft(dispatcher, include_submission_instructions=False)
 
     # PS FIR Date empty → FIR or Petty?
     category = classify_fir_or_petty(record_field_ci(record, "FIR or Petty?")[1])
@@ -1387,37 +1513,36 @@ def route_inward_yes(
 
     if category == "zero_fir":
         if registration_number_is_valid(fir_number):
-            dispatcher.utter_message(
-                text=(
+            return offer_status_with_draft_button(
+                dispatcher,
+                (
                     "Your complaint has been registered as a Zero FIR.\n\n"
                     f"Zero FIR Number: {display_value(fir_number)}\n\n"
                     "For further assistance, please contact the C-Mitra Helpdesk."
-                )
+                ),
+                include_submission_instructions=False,
+                extra_buttons=contact,
             )
-            utter_thank_you(dispatcher)
-            return [AllSlotsReset(), ConversationPaused()]
-        utter_status_unavailable(dispatcher)
-        return [AllSlotsReset(), ConversationPaused()]
+        return offer_status_unavailable_with_draft(dispatcher, include_submission_instructions=False)
 
     if category == "pms":
         if registration_number_is_valid(fir_number):
-            dispatcher.utter_message(
-                text=(
+            return offer_status_with_draft_button(
+                dispatcher,
+                (
                     "Your complaint comes under the PMS category.\n\n"
                     f"PMS Number: {display_value(fir_number)}\n\n"
                     "For further information regarding your complaint, please contact the C-Mitra Helpdesk."
-                )
+                ),
+                include_submission_instructions=False,
+                extra_buttons=contact,
             )
-            utter_thank_you(dispatcher)
-            return [AllSlotsReset(), ConversationPaused()]
-        utter_status_unavailable(dispatcher)
-        return [AllSlotsReset(), ConversationPaused()]
+        return offer_status_unavailable_with_draft(dispatcher, include_submission_instructions=False)
 
     if category == "empty":
         return offer_inward_yes_received_pending(dispatcher, tracker, record)
 
-    utter_status_unavailable(dispatcher)
-    return [AllSlotsReset(), ConversationPaused()]
+    return offer_status_unavailable_with_draft(dispatcher, include_submission_instructions=False)
 
 
 def route_inward_no(
@@ -1426,36 +1551,47 @@ def route_inward_no(
     record: Dict[str, Any],
     crn: Optional[str],
 ) -> List[Dict[Text, Any]]:
-    """Authoritative Inward NO tree: RFI/RFAI first, then draft availability."""
+    """Authoritative Inward NO tree: RFI/RFAI first, then draft availability.
+
+    Every branch includes Download Draft Again (with signed-submission instructions on click).
+    """
+    _ = crn
     _, status_value = record_field_ci(record, "C-Mitra Status")
     rfi_kind = classify_pending_rfi_or_rfai(status_value)
 
     if rfi_kind == "pending":
-        return offer_pending_rfai(dispatcher, tracker, record)
+        return offer_pending_rfai(
+            dispatcher, tracker, record, include_submission_instructions=True
+        )
 
     draft_attrs = get_officer_draft_attrs(record)
     if is_case_a_officer_draft(draft_attrs):
         return offer_download_draft_again_inward_no(dispatcher, tracker, record)
     if is_case_b_officer_draft_absent(draft_attrs):
-        utter_case_b_contact_officer(dispatcher)
-        return [AllSlotsReset(), ConversationPaused()]
+        return utter_case_b_contact_officer(dispatcher)
 
-    dispatcher.utter_message(
-        text=(
+    return offer_status_with_draft_button(
+        dispatcher,
+        (
             "Draft information for this complaint is incomplete or inconsistent. "
             f"Please contact the C-Mitra Helpdesk for assistance.\n{HELPLINE_BLOCK}"
-        )
+        ),
+        include_submission_instructions=True,
+        extra_buttons=[contact_cmitra_button()],
     )
-    utter_thank_you(dispatcher)
-    return [AllSlotsReset(), ConversationPaused()]
 
 
 def route_after_summary_confirmation(
     dispatcher: CollectingDispatcher, tracker: Tracker, record: Dict[str, Any], snapshot: Dict[str, Any]
 ) -> List[Dict[Text, Any]]:
-    """Authoritative post-confirmation routing: Inward Receipt Status FIRST."""
+    """Authoritative post-confirmation routing: Inward Receipt Status FIRST.
+
+    Blank Inward + C-Mitra Status containing RFI/RFAI → RFAI workflow.
+    Blank Inward without RFI/RFAI → status-unavailable.
+    Unknown/invalid nonblank Inward → status-unavailable.
+    """
     crn = tracker.get_slot("crn") or record_field_ci(record, "NCRP id", "CRN")[1]
-    lookup = find_record_lookup(str(crn)) if crn else {"status": LookupStatus.NOT_FOUND}
+    lookup = find_record_lookup(str(crn), force_refresh=True) if crn else {"status": LookupStatus.NOT_FOUND}
     if lookup.get("status") == LookupStatus.DUPLICATE_INCONSISTENT:
         dispatcher.utter_message(
             text=(
@@ -1488,8 +1624,19 @@ def route_after_summary_confirmation(
     if inward is False:
         return route_inward_no(dispatcher, tracker, record, str(crn) if crn else None)
 
-    utter_status_unavailable(dispatcher)
-    return [AllSlotsReset(), ConversationPaused()]
+    # Blank or unknown Inward Receipt Status.
+    _, inward_raw = record_field_ci(record, "Inward Receipt Status", "Inward Status", "Inward")
+    if not display_value(inward_raw):
+        _, status_value = record_field_ci(record, "C-Mitra Status")
+        if classify_pending_rfi_or_rfai(status_value) == "pending":
+            return offer_pending_rfai(
+                dispatcher,
+                tracker,
+                record,
+                include_submission_instructions=False,
+            )
+
+    return offer_status_unavailable_with_draft(dispatcher, include_submission_instructions=False)
 
 
 def ask_for_confirmation(dispatcher: CollectingDispatcher, record: Dict[str, Any], snapshot: Dict[str, Any]) -> None:
@@ -1611,7 +1758,7 @@ class ActionVerifyCRN(Action):
                 SlotSet("crn_attempts", str(crn_attempts)),
             ]
 
-        lookup = find_record_lookup(identifier_digits)
+        lookup = find_record_lookup(identifier_digits, force_refresh=True)
         record = lookup.get("record")
         snapshot = lookup.get("snapshot") or load_dataset_snapshot()
 
@@ -1709,6 +1856,32 @@ class ActionVerifySecondaryDetail(Action):
             # If NLU routes an NCRP entry here before a record is loaded, reuse CRN verification.
             return ActionVerifyCRN().run(dispatcher, tracker, domain)
 
+        # Fresh Sheets lookup before mobile match / summary (authoritative master).
+        crn = normalize_ncrp_id(tracker.get_slot("crn") or "")
+        if crn:
+            lookup = find_record_lookup(crn, force_refresh=True)
+            if lookup.get("status") == LookupStatus.SOURCE_UNAVAILABLE:
+                dispatcher.utter_message(
+                    text=(
+                        "Complaint verification is temporarily unavailable due to a data-source issue. "
+                        f"Please contact the C-Mitra Helpdesk for assistance.\n{HELPLINE_BLOCK}"
+                    )
+                )
+                return [SlotSet("verification_value", None)]
+            if lookup.get("status") == LookupStatus.DUPLICATE_INCONSISTENT:
+                dispatcher.utter_message(
+                    text=(
+                        "Multiple inconsistent records were found for this NCRP ID. "
+                        f"Please contact the C-Mitra Helpdesk for assistance.\n{HELPLINE_BLOCK}"
+                    )
+                )
+                utter_thank_you(dispatcher)
+                return [AllSlotsReset(), ConversationPaused()]
+            if lookup.get("record"):
+                record = lookup["record"]
+                snapshot = lookup.get("snapshot") or snapshot
+                verification_field = select_verification_field(snapshot, record) or verification_field
+
         if verification_field:
             if not is_valid_phone_number(user_digits):
                 dispatcher.utter_message(
@@ -1735,7 +1908,11 @@ class ActionVerifySecondaryDetail(Action):
                 return [SlotSet("verification_value", None), SlotSet("phone_attempts", str(phone_attempts))]
 
         events = present_complaint_summary(dispatcher, record, snapshot, tracker)
-        return [SlotSet("verification_value", only_digits(user_value)), *events]
+        return [
+            SlotSet("verification_value", only_digits(user_value)),
+            SlotSet("record_json", json.dumps(dict(record), ensure_ascii=True)),
+            *events,
+        ]
 
 
 class ActionGenerateTicket(Action):
@@ -1770,6 +1947,10 @@ class ActionHandleYes(Action):
                     )
                 )
                 return [SlotSet("saved_draft_pdf_path", None)]
+            # Refresh authoritative complaint identity before template delivery.
+            crn = normalize_ncrp_id(tracker.get_slot("crn") or "")
+            if crn:
+                find_record_lookup(crn, force_refresh=True)
             return deliver_rfai_template(dispatcher, tracker)
 
         if awaiting_draft_again(tracker):
@@ -1787,7 +1968,7 @@ class ActionHandleYes(Action):
                 dispatcher.utter_message(text="I could not load the verified complaint record for draft retrieval.")
                 return [SlotSet("saved_draft_pdf_path", None)]
             crn = normalize_ncrp_id(tracker.get_slot("crn") or "")
-            lookup = find_record_lookup(crn) if crn else {"status": LookupStatus.NOT_FOUND}
+            lookup = find_record_lookup(crn, force_refresh=True) if crn else {"status": LookupStatus.NOT_FOUND}
             if lookup.get("status") == LookupStatus.DUPLICATE_INCONSISTENT:
                 dispatcher.utter_message(
                     text=(
@@ -1856,7 +2037,7 @@ class ActionDownloadOfficerDraft(Action):
             return []
 
         crn = normalize_ncrp_id(tracker.get_slot("crn") or "")
-        lookup = find_record_lookup(crn) if crn else {"status": LookupStatus.NOT_FOUND}
+        lookup = find_record_lookup(crn, force_refresh=True) if crn else {"status": LookupStatus.NOT_FOUND}
         if lookup.get("status") == LookupStatus.DUPLICATE_INCONSISTENT:
             dispatcher.utter_message(
                 text=(

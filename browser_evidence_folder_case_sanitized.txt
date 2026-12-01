@@ -1,0 +1,7 @@
+﻿BROWSER DOM EVIDENCE (sanitized)
+NCRP under test: 33704260015851 (Inward NO + Case A)
+Result after Download Draft Again:
+- Message contains: unable to retrieve the document
+- No secure_document link issued
+- Submission instructions still shown (Inward NO path preserved)
+Root DRAFT_LOCATION type: Google Drive folder URL (hyperlink) — rejected by design
