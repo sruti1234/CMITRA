@@ -1,0 +1,154 @@
+
+version: "3.1"
+nlu:
+- intent: greet
+  examples: |
+    - hi
+    - hello
+    - hi there
+    - hello there
+    - hey
+    - good morning
+    - good afternoon
+    - good evening
+    - greetings
+
+- intent: speak_yes
+  examples: |
+    - yes
+    - ok
+    - Yes – Use Self-Service Portal
+    - use self-service portal
+    - self service
+    - self-service portal
+
+- intent: speak_no
+  examples: |
+    - no
+    - later
+    - not interested
+    - No – Visit PS / Call Us
+    - visit ps
+    - call us
+    - visit police station
+
+- intent: contact_direct_officer
+  examples: |
+    - contact direct officer
+    - direct officer
+    - call officer
+    - helpdesk number
+    - talk to officer
+    - Contact Direct Officer
+
+- intent: confirm_summary
+  examples: |
+    - yes correct
+    - correct
+    - Yes, Proceed
+    - yes proceed
+    - proceed with summary
+
+- intent: download_officer_draft
+  examples: |
+    - Download Officer Draft
+    - download officer draft
+    - download the complaint draft
+    - get officer draft
+    - download draft
+
+- intent: deny_summary
+  examples: |
+    - wrong
+    - incorrect
+    - No, Information is Incorrect
+    - information is incorrect
+    - details are wrong
+
+- intent: proceed
+  examples: |
+    - proceed
+    - continue
+
+- intent: pause
+  examples: |
+    - pause
+
+- intent: close
+  examples: |
+    - close complaint
+
+- intent: provide_crn
+  examples: |
+    - 12345678901234
+    - 67890123456789
+    - 10000000000001
+    - 43210987654321
+    - 98765432101234
+
+- intent: provide_verification_detail
+  examples: |
+    - 1998-05-10
+    - 2006-01-28
+    - 1990-12-01
+    - 1985-03-22
+    - 2001-07-15
+    - SYED ABDUL RAHMAN
+    - Bharath jain
+    - 9959624834
+    - 8106910491
+    - Jubilee Hills_2023087
+    - borabanda
+    - 0-814/2026
+    - 2026-04-14
+    - 2026-04-15
+    - Kulsumpura_2023039
+
+- regex: crn
+  examples: |
+    - \b\d{14}\b
+
+- regex: dob
+  examples: |
+    - \b\d{4}-\d{2}-\d{2}\b
+
+- intent: zero_fir
+  examples: |
+    - zero fir
+    - zero FIR
+    - file zero fir
+    - go with zero fir
+    - i want zero fir
+
+- intent: police_station
+  examples: |
+    - police station
+    - ps
+    - file at police station
+    - go with police station
+    - local station
+
+- intent: invalid_fir_choice
+  examples: |
+    - not sure
+    - something else
+    - neither
+    - skip
+
+- intent: restart_crn
+  examples: |
+    - enter crn again
+    - start again
+    - reenter crn
+    - another crn
+    - yes enter crn
+    - enter id again
+    - start over
+
+- intent: exit
+  examples: |
+    - exit
+    - close
+    - stop
+    - end
+    - quit

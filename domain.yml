@@ -1,0 +1,197 @@
+
+version: "3.1"
+
+session_config:
+  # Rasa session length in minutes. Aligns with the 10-minute citizen portal timer (Phase 8).
+  session_expiration_time: 10
+  carry_over_slots_to_new_session: false
+
+intents:
+  - greet
+  - speak_yes
+  - speak_no
+  - contact_direct_officer
+  - confirm_summary
+  - deny_summary
+  - proceed
+  - pause
+  - close
+  - provide_crn
+  - provide_verification_detail
+  - zero_fir
+  - police_station
+  - invalid_fir_choice
+  - restart_crn
+  - exit
+  - download_officer_draft
+
+slots:
+  crn:
+    type: text
+    influence_conversation: false
+    mappings:
+      - type: custom
+  dob:
+    type: text
+    influence_conversation: false
+    mappings:
+      - type: custom
+  record_json:
+    type: text
+    influence_conversation: false
+    mappings:
+      - type: custom
+  verification_field:
+    type: text
+    influence_conversation: false
+    mappings:
+      - type: custom
+  verification_field_label:
+    type: text
+    influence_conversation: false
+    mappings:
+      - type: custom
+  verification_value:
+    type: text
+    influence_conversation: false
+    mappings:
+      - type: custom
+  primary_field:
+    type: text
+    influence_conversation: false
+    mappings:
+      - type: custom
+  secondary_field:
+    type: text
+    influence_conversation: false
+    mappings:
+      - type: custom
+  victim_name:
+    type: text
+    influence_conversation: false
+    mappings:
+      - type: custom
+  victim_address:
+    type: text
+    influence_conversation: false
+    mappings:
+      - type: custom
+  victim_contact:
+    type: text
+    influence_conversation: false
+    mappings:
+      - type: custom
+  saved_draft_pdf_path:
+    type: text
+    influence_conversation: false
+    mappings:
+      - type: custom
+  crn_attempts:
+    type: text
+    influence_conversation: false
+    mappings:
+      - type: custom
+  phone_attempts:
+    type: text
+    influence_conversation: false
+    mappings:
+      - type: custom
+  draft_download_token:
+    type: text
+    influence_conversation: false
+    mappings:
+      - type: custom
+  draft_access_kind:
+    type: text
+    influence_conversation: false
+    mappings:
+      - type: custom
+  awaiting_draft_download_choice:
+    type: text
+    influence_conversation: false
+    mappings:
+      - type: custom
+
+responses:
+  utter_greet:
+    - text: "Are you interested in using the C-Mitra Self-Service Portal?"
+      buttons:
+        - title: "Yes – Use Self-Service Portal"
+          payload: "/speak_yes"
+        - title: "No – Visit PS / Call Us"
+          payload: "/speak_no"
+        - title: "Contact Direct Officer"
+          payload: "/contact_direct_officer"
+
+  utter_schedule_later:
+    - text: "You may visit the appropriate Police Station or contact the C-Mitra Helpdesk for assistance.\n\nC-Mitra Helpline: 040-4189-3111\nService timings: 08:00 AM – 08:00 PM, all days.\n\nThank you for connecting with C-Mitra Self Service Portal. We appreciate your time.\nHave a safe day.\nRegards C-Mitra"
+
+  utter_direct_officer_contact:
+    - text: "Please contact the C-Mitra Helpdesk directly to speak with an officer who can assist you.\n\nHelpdesk Number: 040-4189-3111\n\nAvailable Hours: 08:00 AM – 08:00 PM, all days.\n\nPlease have your NCRP Complaint Reference Number ready when you call.\n\nThank you for connecting with C-Mitra Self Service Portal. We appreciate your time.\nHave a safe day.\nRegards C-Mitra"
+
+  utter_info_incorrect:
+    - text: "Thank you for letting us know. Please contact the C-Mitra Helpdesk for assistance with correcting your complaint information.\n\nHelpline: 040-4189-3111\nService timings: 08:00 AM – 08:00 PM, all days.\n\nThank you for connecting with C-Mitra Self Service Portal. We appreciate your time.\nHave a safe day.\nRegards C-Mitra"
+
+  utter_ask_crn:
+    - text: "Please enter your 14-digit NCRP Complaint Reference Number (CRN)."
+
+  utter_ask_dob:
+    - text: "Please enter the verification value requested by the system."
+
+  utter_proceed_options:
+    - text: "Would you like to proceed with this complaint?"
+      buttons:
+        - title: "Proceed"
+          payload: "/proceed"
+        - title: "Pause"
+          payload: "/pause"
+        - title: "Close"
+          payload: "/close"
+
+  utter_choose_fir:
+    - text: "Would you like to file as a Zero FIR or at a Police Station?"
+      buttons:
+        - title: "Zero FIR"
+          payload: "/zero_fir"
+        - title: "Police Station"
+          payload: "/police_station"
+
+  utter_zero_fir_info:
+    - text: "Zero FIR means your complaint can be registered at any police station, even if it is not the place of incident. It will later be transferred to the appropriate station. If you choose this, we will guide you with the next steps for filing and transfer."
+
+  utter_police_station_info:
+    - text: "Filing at a Police Station means registering the complaint at the station that has jurisdiction over the incident location. If you choose this, we will guide you on how to identify the correct station and the steps to file there."
+
+  utter_invalid_fir_choice:
+    - text: "Please choose either Zero FIR or Police Station so I can proceed."
+
+  utter_pause:
+    - text: "Your complaint has been paused. Thank you for contacting C-Mitra."
+
+  utter_close:
+    - text: "Your complaint has been closed. Thank you for contacting C-Mitra."
+
+  utter_officer_contact:
+    - text: "An officer will contact you shortly."
+
+  utter_thankyou_followup:
+    - text: "Thank you. If you have any queries, feel free to contact us. Would you like to enter another complaint ID or exit?"
+      buttons:
+        - title: "Enter ID"
+          payload: "/restart_crn"
+        - title: "Exit"
+          payload: "/exit"
+
+  utter_goodbye:
+    - text: "Thank you for reaching out to C-Mitra. We are closing the conversation now."
+
+actions:
+  - action_handle_yes
+  - action_verify_crn
+  - action_verify_secondary_detail
+  - action_post_confirmation_check
+  - action_download_officer_draft
+  - action_generate_ticket
+  - action_generate_draft
+  - action_generate_pdf
+  - action_exit

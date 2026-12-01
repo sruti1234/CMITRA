@@ -1,0 +1,90 @@
+
+# version: "3.1"
+# rules:
+# - rule: start conversation
+#   steps:
+#   - intent: greet
+#   - action: utter_greet
+
+# - rule: user not available
+#   steps:
+#   - intent: speak_no
+#   - action: utter_schedule_later
+
+# - rule: pause complaint
+#   steps:
+#   - intent: pause
+#   - action: utter_pause
+
+# - rule: close complaint
+#   steps:
+#   - intent: close
+#   - action: utter_close
+version: "3.1"
+
+rules:
+
+- rule: Start conversation
+  steps:
+  - intent: greet
+  - action: utter_greet
+
+- rule: User available to speak
+  steps:
+  - intent: speak_yes
+  - action: action_handle_yes
+
+- rule: User not available
+  steps:
+  - intent: speak_no
+  - action: utter_schedule_later
+
+- rule: User wants direct officer
+  steps:
+  - intent: contact_direct_officer
+  - action: utter_direct_officer_contact
+
+- rule: Verify CRN
+  steps:
+  - intent: provide_crn
+  - action: action_verify_crn
+
+- rule: Verify secondary detail
+  steps:
+  - intent: provide_verification_detail
+  - action: action_verify_secondary_detail
+
+- rule: Confirm summary
+  steps:
+  - intent: confirm_summary
+  - action: action_post_confirmation_check
+
+- rule: Download officer draft
+  steps:
+  - intent: download_officer_draft
+  - action: action_download_officer_draft
+
+- rule: Deny summary
+  steps:
+  - intent: deny_summary
+  - action: utter_info_incorrect
+
+- rule: Pause complaint
+  steps:
+  - intent: pause
+  - action: utter_pause
+
+- rule: Close complaint
+  steps:
+  - intent: close
+  - action: utter_close
+
+- rule: Restart with CRN
+  steps:
+  - intent: restart_crn
+  - action: utter_ask_crn
+
+- rule: Exit conversation
+  steps:
+  - intent: exit
+  - action: action_exit

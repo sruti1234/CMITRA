@@ -1,0 +1,36 @@
+# Local secrets and runtime artifacts — never commit credentials
+.env
+config/google_service_account.json
+*.pyc
+__pycache__/
+.venv/
+venv/
+models/*.tar.gz
+frontend/draft_archive/*.pdf
+.Rasa/
+.rasa/
+.tmp/
+.tmp-*/
+logs/
+*.db
+*.sqlite
+*.sqlite3
+excel_sample/
+models/backup/
+models/_broken/
+
+# Local validation screenshots (large binaries; keep reports in repo)
+docs/**/*.png
+reports/screenshots/
+
+# Transient validation helpers (optional local files)
+_validate_live_sheets.py
+
+# Citizen-uploaded RFI forms (Phase 3 deferred) and any non-fixture officer files
+secure_storage/rfi_uploads/
+secure_storage/officer_drafts/**
+!secure_storage/officer_drafts/README.txt
+!secure_storage/officer_drafts/fixtures/
+!secure_storage/officer_drafts/fixtures/**
+!secure_storage/officer_drafts/rfai/
+!secure_storage/officer_drafts/rfai/README.txt

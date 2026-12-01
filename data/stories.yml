@@ -1,0 +1,30 @@
+
+version: "3.1"
+
+stories:
+- story: complaint verification flow - confirm summary
+  steps:
+  - intent: greet
+  - action: utter_greet
+  - intent: speak_yes
+  - action: action_handle_yes
+  - intent: provide_crn
+  - action: action_verify_crn
+  - intent: provide_verification_detail
+  - action: action_verify_secondary_detail
+  - intent: confirm_summary
+  - action: action_post_confirmation_check
+
+- story: user declines self service after greeting
+  steps:
+  - intent: greet
+  - action: utter_greet
+  - intent: speak_no
+  - action: utter_schedule_later
+
+- story: user asks direct officer after greeting
+  steps:
+  - intent: greet
+  - action: utter_greet
+  - intent: contact_direct_officer
+  - action: utter_direct_officer_contact

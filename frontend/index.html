@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>C-Mitra Mock UI</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link
+      href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@400;500;600;700&family=Fraunces:opsz,wght@9..144,500;9..144,700&display=swap"
+      rel="stylesheet"
+    />
+    <link rel="stylesheet" href="styles.css?v=20261128p8" />
+  </head>
+  <body>
+    <div class="app">
+      <header class="app__header">
+        <div>
+          <p class="eyebrow">Safety Support Mock UI</p>
+          <h1>C-Mitra</h1>
+        </div>
+        <div class="header-right">
+          <div class="attention-timer" id="attentionTimer" aria-live="polite">
+            Session Timer: <span id="timerValue">10:00</span>
+          </div>
+          <div class="status">
+            <span class="status__dot" id="statusDot"></span>
+            <span id="statusText">Disconnected</span>
+          </div>
+        </div>
+      </header>
+
+      <main class="chat">
+        <section class="hint-card" aria-label="How to test this demo">
+          <div>
+            <p class="hint-card__label">How to test</p>
+            <p class="hint-card__title">
+              Start with your NCRP Id and then continue with phone number for verification of your details.
+            </p>
+          </div>
+          <!-- <div class="hint-card__meta">
+            <span>Example ID: NCRP id</span>
+            <span>Example field: Phone Number</span>
+          </div> -->
+        </section>
+
+        <div class="chat__messages" id="messages"></div>
+        <div class="chat__typing" id="typing">Bot is typing...</div>
+        <div
+          class="session-gate"
+          id="sessionGate"
+          hidden
+          aria-hidden="true"
+          role="status"
+          aria-live="assertive"
+        >
+          <p class="session-gate__message" id="sessionGateMessage"></p>
+          <div class="session-gate__actions" id="sessionGateActions"></div>
+        </div>
+        <form class="chat__composer" id="composer">
+          <input
+            id="messageInput"
+            type="text"
+            placeholder="Type a complaint ID or verification detail..."
+            autocomplete="off"
+            required
+          />
+          <button type="submit">Send</button>
+        </form>
+      </main>
+    </div>
+
+    <script src="app.js?v=20261128wf1"></script>
+  </body>
+</html>

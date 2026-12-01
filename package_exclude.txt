@@ -1,0 +1,18 @@
+# Patterns to exclude from shared project archives / zip handoffs.
+# Keep credentials and local secrets out of any packaged copy.
+
+.env
+config/google_service_account.json
+.venv/
+venv/
+__pycache__/
+*.pyc
+.Rasa/
+.rasa/
+models/*.tar.gz
+frontend/draft_archive/*.pdf
+secure_storage/rfi_uploads/
+secure_storage/officer_drafts/**
+!secure_storage/officer_drafts/README.txt
+!secure_storage/officer_drafts/fixtures/
+.git/
