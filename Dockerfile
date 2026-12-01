@@ -31,15 +31,20 @@ RUN python -m pip install --upgrade pip \
 # Application source (secrets and citizen data excluded via .dockerignore).
 COPY . /app
 
-# Optional: bake a locally present trained model into the image for authorized builds.
-# GitHub builds normally omit models/*.tar.gz (gitignored); mount or copy onto disk at runtime.
+# Fail the image build if the approved trained model is missing from build context.
+# Do not retrain here — the existing cmitra-model.tar.gz must be present in Git/build.
 RUN mkdir -p /var/cmitra/data /var/cmitra/models /var/log/cmitra \
-    && if [ -f /app/models/cmitra-model.tar.gz ]; then \
-         cp /app/models/cmitra-model.tar.gz /var/cmitra/models/cmitra-model.tar.gz; \
-       fi \
-    && chmod +x /app/deploy/render/start.sh /app/deploy/render/healthcheck.py
+    && test -f /app/models/cmitra-model.tar.gz \
+    && cp /app/models/cmitra-model.tar.gz /var/cmitra/models/cmitra-model.tar.gz \
+    && tar -tzf /var/cmitra/models/cmitra-model.tar.gz >/dev/null \
+    && chmod +x \
+         /app/deploy/render/start.sh \
+         /app/deploy/render/run_rasa.sh \
+         /app/deploy/render/run_actions.sh \
+         /app/deploy/render/healthcheck.py \
+    && echo "Baked model OK: $(wc -c < /app/models/cmitra-model.tar.gz) bytes"
 
+# Only the nginx entrypoint should be reachable; Render maps $PORT.
 EXPOSE 10000
 
-# Render injects PORT. start.sh runs supervisord (Rasa, actions, gateway, nginx).
 CMD ["/app/deploy/render/start.sh"]

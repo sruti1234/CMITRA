@@ -7,6 +7,8 @@ __pycache__/
 .venv/
 venv/
 models/*.tar.gz
+# Approved production model must ship with Render Docker builds from GitHub.
+!models/cmitra-model.tar.gz
 frontend/draft_archive/*.pdf
 .Rasa/
 .rasa/

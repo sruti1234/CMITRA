@@ -14,6 +14,18 @@ mkdir -p "${DATA_DIR}" "${MODEL_DIR}" /var/log/cmitra \
   "${DATA_DIR}/secure_storage/officer_drafts/fixtures" \
   "${DATA_DIR}/secure_storage/officer_drafts/rfai"
 
+# Persistent disk mounts can hide image files under /var/cmitra. Always keep the
+# baked trained model available under /app/models and restore onto the disk if needed.
+if [ ! -f /app/models/cmitra-model.tar.gz ]; then
+  echo "ERROR: /app/models/cmitra-model.tar.gz missing from image — cannot start Rasa."
+  exit 1
+fi
+if [ ! -f "${MODEL_DIR}/cmitra-model.tar.gz" ]; then
+  echo "Restoring trained model onto ${MODEL_DIR} from image..."
+  cp /app/models/cmitra-model.tar.gz "${MODEL_DIR}/cmitra-model.tar.gz"
+fi
+echo "Model present: /app/models/cmitra-model.tar.gz ($(wc -c < /app/models/cmitra-model.tar.gz) bytes)"
+
 # Persist SQLite token DB across restarts when a Render disk is mounted at DATA_DIR.
 if [ ! -e /app/complaints.db ]; then
   touch "${DATA_DIR}/complaints.db"
@@ -64,7 +76,14 @@ export PORT
 envsubst '${PORT}' < /app/deploy/render/nginx.conf.template > /etc/nginx/nginx.conf
 
 # Make helper scripts executable (Windows checkouts may drop +x).
-chmod +x /app/deploy/render/start.sh /app/deploy/render/run_rasa.sh /app/deploy/render/healthcheck.py || true
+chmod +x \
+  /app/deploy/render/start.sh \
+  /app/deploy/render/run_rasa.sh \
+  /app/deploy/render/run_actions.sh \
+  /app/deploy/render/healthcheck.py || true
 
-echo "C-Mitra Render entrypoint ready (public PORT=${PORT}). Internal: rasa=5005 actions=5055 gateway=5056."
+echo "C-Mitra Render entrypoint ready (public PORT=${PORT})."
+echo "Internal loopback only: rasa=127.0.0.1:5005 actions=127.0.0.1:5055 gateway=127.0.0.1:5056"
+echo "SANIC_HOST=${SANIC_HOST:-127.0.0.1} (action server must not bind 0.0.0.0)"
+export SANIC_HOST=127.0.0.1
 exec /usr/bin/supervisord -c /app/deploy/render/supervisord.conf
